@@ -113,6 +113,12 @@
   .wp-summary{position:absolute; height:8px; background:#3A4A3F; border-radius:2px; z-index:2; pointer-events:none; opacity:.78;}
   .wp-summary::before, .wp-summary::after{content:""; position:absolute; bottom:-5px; border-style:solid; border-width:5px 4px 0 4px; border-color:#3A4A3F transparent transparent transparent;}
   .wp-summary::before{left:0;} .wp-summary::after{right:0;}
+  .row.flash{animation:rowflash 1.6s ease-out;}
+  @keyframes rowflash{0%,40%{background:rgba(31,90,45,.16);} 100%{background:transparent;}}
+  .wp-drag{position:absolute; height:22px; z-index:4; cursor:grab; border-radius:5px;}
+  .wp-drag:hover{background:rgba(31,90,45,.08); outline:1px dashed rgba(31,90,45,.45);}
+  body.wp-dragging .dep-line, body.wp-dragging .link-knob, body.wp-dragging .bar-slip{opacity:0;}
+  body.wp-dragging .bar.in-drag{box-shadow:0 0 0 2px rgba(31,90,45,.55), 0 4px 10px rgba(0,0,0,.2);}
   .wp-summary.sub{background:#7C8A80; height:6px;} .wp-summary.sub::before, .wp-summary.sub::after{border-color:#7C8A80 transparent transparent transparent;}
   .gantt-header{position:sticky; top:0; z-index:5; background:var(--surface-2); border-bottom:1px solid var(--border);}
   .gantt-month-row{display:flex; height:22px; border-bottom:1px solid var(--border);}
@@ -1127,6 +1133,7 @@ function renderProgramme(){
         '<button class="icon-btn" data-move-wp-down="'+r.item.id+'" title="Move down"'+(isLast?" disabled":"")+'>'+downSvg()+'</button>'+
         '<button class="icon-btn" data-add-activity="'+r.item.id+'" title="Add activity">'+plusSvg()+'</button>'+
         '<button class="icon-btn" data-add-subwp="'+r.item.id+'" title="Add sub-package (e.g. a second gang)">'+subWpSvg()+'</button>'+
+        '<button class="icon-btn" data-dup-wp="'+r.item.id+'" title="Duplicate — copy this package with all its activities">'+copySvg()+'</button>'+
         '<button class="icon-btn" data-edit-wp="'+r.item.id+'" title="Edit work package">'+editSvg()+'</button>'+
         '<button class="icon-btn" data-del-wp="'+r.item.id+'" title="Delete">'+trashSvg()+'</button>'+
         '</div></div>';
@@ -1191,7 +1198,9 @@ function renderProgramme(){
     const roll = wpRollup(r.item.id);
     if(!roll) return;
     const spanDays = Math.max(1, Math.round((toDate(roll.finish)-toDate(roll.start))/DAY_MS)+1);
-    ganttBody += '<div class="wp-summary'+(r.depth>0?" sub":"")+'" style="left:'+(xFor(roll.start)+2)+'px; top:'+(idx*38+13)+'px; width:'+Math.max(dayWidth-4, spanDays*dayWidth-4)+'px;" title="'+esc(wpPath(r.item.id))+' — '+fmtDate(roll.start)+' to '+fmtDate(roll.finish)+'"></div>';
+    const sumW = Math.max(dayWidth-4, spanDays*dayWidth-4);
+    ganttBody += '<div class="wp-summary'+(r.depth>0?" sub":"")+'" data-wp-sum="'+r.item.id+'" style="left:'+(xFor(roll.start)+2)+'px; top:'+(idx*38+13)+'px; width:'+sumW+'px;"></div>';
+    ganttBody += '<div class="wp-drag" data-wp-drag="'+r.item.id+'" style="left:'+(xFor(roll.start)+2)+'px; top:'+(idx*38+6)+'px; width:'+sumW+'px;" title="'+esc(wpPath(r.item.id))+' — '+fmtDate(roll.start)+' to '+fmtDate(roll.finish)+' · drag to move the whole package"></div>';
   });
 
   const barPos = {};
@@ -1308,6 +1317,7 @@ function renderProgramme(){
   frame.querySelectorAll("[data-edit-wp]").forEach(el=>el.addEventListener("click", ()=> openWpModal(el.dataset.editWp)));
   frame.querySelectorAll("[data-add-subwp]").forEach(el=>el.addEventListener("click", ()=> openWpModal(null, el.dataset.addSubwp)));
   frame.querySelectorAll("[data-del-wp]").forEach(el=>el.addEventListener("click", ()=> deleteWp(el.dataset.delWp)));
+  frame.querySelectorAll("[data-dup-wp]").forEach(el=>el.addEventListener("click", ()=> openDuplicateWpModal(el.dataset.dupWp)));
   frame.querySelectorAll("[data-progress-activity]").forEach(el=>el.addEventListener("click", ()=> openProgressModal(el.dataset.progressActivity)));
   frame.querySelectorAll("[data-edit-activity]").forEach(el=>el.addEventListener("click", ()=> openActivityModal(el.dataset.editActivity)));
   frame.querySelectorAll("[data-del-activity]").forEach(el=>el.addEventListener("click", ()=> deleteActivity(el.dataset.delActivity)));
@@ -1316,6 +1326,7 @@ function renderProgramme(){
     openActivityModal(el.dataset.openActivity);
   }));
   setupGanttBarDrag(frame, range);
+  setupWpDrag(frame, range);
   setupLinkDraw(frame);
   setupTreeResize(frame);
   frame.querySelectorAll("[data-dl-edit]").forEach(el=>el.addEventListener("click", openDroplineModal));
@@ -1600,9 +1611,14 @@ function commitActivityDrag(actId, newStart, newFinish){
     return;
   }
   saveState(); renderProgramme();
+  askMoveLinked('"'+a.name+'"', changedIds, before);
+}
+/* After a move, linked activities further down the chain have already been shifted to keep
+   their relationship. Ask whether that's wanted; "No" puts them back (same undo step). */
+function askMoveLinked(what, changedIds, before){
   const names = changedIds.map(id=>{ const d=state.activities.find(x=>x.id===id); return d?d.name:null; }).filter(Boolean);
   openModal("Move linked tasks?",
-    '<p style="font-size:13px; color:var(--text-muted);">Moving "'+esc(a.name)+'" affects '+changedIds.length+' linked activit'+(changedIds.length===1?"y":"ies")+': '+esc(names.join(", "))+'. Move '+(changedIds.length===1?"it":"them")+' to keep the existing relationship?</p>',
+    '<p style="font-size:13px; color:var(--text-muted);">Moving '+esc(what)+' affects '+changedIds.length+' linked activit'+(changedIds.length===1?"y":"ies")+': '+esc(names.join(", "))+'. Move '+(changedIds.length===1?"it":"them")+' to keep the existing relationship?</p>',
     [
       {label:"No, leave them", cls:"btn", action:()=>{
         mergeNextSave = true; // counts as part of the same drag for undo
@@ -1617,8 +1633,178 @@ function commitActivityDrag(actId, newStart, newFinish){
   );
 }
 
+/* ============================================================
+   WHOLE WORK PACKAGE — duplicate, and drag along the programme
+   ============================================================ */
+/* Shift a set of activities by a number of working days, keeping each one's working-day duration. */
+function shiftActivityDates(a, offset, dur){
+  let ns = offset===0 ? a.plannedStart : shiftWorkingDays(a.plannedStart, offset);
+  if(!isWorkingDay(toDate(ns))) ns = nextWorkingDay(ns);
+  return {start:ns, finish:addWorkingDays(ns, Math.max(1, dur))};
+}
+/* "Slab 1" → "Slab 2" (or the next number not already used); anything else → "… (copy)". */
+function nextCopyName(name){
+  const used = new Set(state.workPackages.map(w=>w.name.trim().toLowerCase()));
+  const m = name.match(/^(.*?)(\d+)(\s*)$/);
+  if(m){ let n = Number(m[2])+1; while(used.has((m[1]+n).trim().toLowerCase())) n++; return m[1]+n; }
+  let c = name+" (copy)", n = 2;
+  while(used.has(c.toLowerCase())) c = name+" (copy "+(n++)+")";
+  return c;
+}
+function openDuplicateWpModal(id){
+  const wp = state.workPackages.find(w=>w.id===id);
+  if(!wp) return;
+  const roll = wpRollup(id);
+  const subs = wpDescendantIds(id).length, acts = collectActivitiesUnder(id).length;
+  if(!acts && !subs){ toast("Nothing in this package to copy yet"); return; }
+  const defStart = roll ? nextWorkingDay(toISO(addDays(toDate(roll.finish), 1))) : toISO(new Date());
+  const external = collectActivitiesUnder(id).some(a=>{
+    const inside = new Set(collectActivitiesUnder(id).map(x=>x.id));
+    return (a.predecessors||[]).some(p=>!inside.has(p.id));
+  });
+  const body =
+    '<p style="font-size:13px; color:var(--text-muted); margin:0 0 12px;">Copies <b>'+esc(wp.name)+'</b> with its '+acts+' activit'+(acts===1?"y":"ies")+(subs?" and "+subs+" sub-package"+(subs===1?"":"s"):"")+
+    ' — same durations, labour, colours and links between them. Progress isn\'t copied. The copy goes straight underneath; drag its grey summary bar along the programme to move it.</p>'+
+    '<div class="field"><label for="dupName">Name of the copy</label><input id="dupName" type="text" value="'+esc(nextCopyName(wp.name))+'"></div>'+
+    '<div class="field"><label for="dupStart">Copy starts on</label><input id="dupStart" type="date" value="'+defStart+'">'+
+    '<div class="hint" id="dupHint" style="font-size:12px; color:var(--text-muted); margin-top:4px;"></div></div>'+
+    (external ? '<p style="font-size:12px; color:var(--text-muted); margin:8px 0 0;">Links to activities outside this package aren\'t copied, so the copy can move freely. Link it up afterwards if you need to.</p>' : '');
+  openModal("Duplicate work package", body, [
+    {label:"Cancel", cls:"btn", action:closeModal},
+    {label:"Duplicate", cls:"btn btn-primary", action:()=>{
+      const name = document.getElementById("dupName").value.trim();
+      const start = document.getElementById("dupStart").value;
+      if(!name){ toast("Give the copy a name"); return; }
+      if(!start){ toast("Pick a start date"); return; }
+      const newId = duplicateWp(id, name, start);
+      closeModal(); renderProgramme(); toast("Copied — “"+name+"” added");
+      setTimeout(()=>{ const row = document.querySelector('.row[data-wpid="'+newId+'"]'); if(row){ row.scrollIntoView({block:"nearest"}); row.classList.add("flash"); setTimeout(()=>row.classList.remove("flash"), 1600); } }, 30);
+    }}
+  ]);
+  setTimeout(()=>{
+    const n = document.getElementById("dupName"), st = document.getElementById("dupStart");
+    function hint(){
+      const h = document.getElementById("dupHint"); if(!h) return;
+      if(!roll || !st.value){ h.textContent=""; return; }
+      const off = workingDayOffset(nextWorkingDay(roll.start), nextWorkingDay(st.value));
+      const fin = addWorkingDays(nextWorkingDay(st.value), roll.duration);
+      h.textContent = "Runs "+fmtDate(nextWorkingDay(st.value))+" to about "+fmtDate(fin)+" ("+roll.duration+" working days, same as the original).";
+    }
+    st.addEventListener("input", hint); hint();
+    n.focus(); n.select();
+  }, 0);
+}
+function duplicateWp(id, name, startISO){
+  const root = state.workPackages.find(w=>w.id===id);
+  const roll = wpRollup(id);
+  const offset = roll ? workingDayOffset(nextWorkingDay(roll.start), nextWorkingDay(startISO)) : 0;
+  const wpMap = {};
+  [id].concat(wpDescendantIds(id)).forEach(oid=>{ wpMap[oid] = uid("wp"); });
+  // make room directly under the original
+  childWps(root.parentId).forEach(w=>{ if(w.order>root.order) w.order += 1; });
+  Object.keys(wpMap).forEach(oid=>{
+    const w = state.workPackages.find(x=>x.id===oid);
+    const copy = Object.assign(clone(w), {id:wpMap[oid], expanded:true});
+    if(oid===id){ copy.name = name; copy.order = root.order+1; }
+    else copy.parentId = wpMap[w.parentId] || copy.parentId;
+    state.workPackages.push(copy);
+  });
+  const acts = collectActivitiesUnder(id);
+  const actMap = {};
+  acts.forEach(a=>{ actMap[a.id] = uid("act"); });
+  acts.forEach(a=>{
+    const dates = shiftActivityDates(a, offset, activityDuration(a));
+    const c = clone(a);
+    Object.assign(c, {id:actMap[a.id], workPackageId:wpMap[a.workPackageId], plannedStart:dates.start, plannedFinish:dates.finish,
+      actualStart:null, actualFinish:null, percentComplete:0, forecastFinishOverride:null,
+      predecessors:(a.predecessors||[]).filter(p=>actMap[p.id]).map(p=>({id:actMap[p.id], lag:p.lag}))});
+    state.activities.push(c);
+  });
+  saveState();
+  return wpMap[id];
+}
+function commitWpDrag(wpId, offset){
+  if(!offset) return;
+  const acts = collectActivitiesUnder(wpId);
+  const inside = new Set(acts.map(a=>a.id));
+  const outside = new Set();
+  acts.forEach(a=> getDescendants(a.id).forEach(d=>{ if(!inside.has(d)) outside.add(d); }));
+  const before = {};
+  outside.forEach(id=>{ const d = state.activities.find(x=>x.id===id); if(d) before[id] = {start:d.plannedStart, finish:d.plannedFinish}; });
+  acts.forEach(a=>{ const d = shiftActivityDates(a, offset, activityDuration(a)); a.plannedStart = d.start; a.plannedFinish = d.finish; });
+  // links coming in from outside the package: keep the package where it was dropped
+  acts.forEach(a=> (a.predecessors||[]).forEach(p=>{
+    if(inside.has(p.id)) return;
+    const pr = state.activities.find(x=>x.id===p.id);
+    if(pr) p.lag = workingDayOffset(pr.plannedFinish, a.plannedStart);
+  }));
+  applyDependencyCascade();
+  saveState(); renderProgramme();
+  const changedIds = [...outside].filter(id=>{ const d = state.activities.find(x=>x.id===id), b = before[id];
+    return d && b && (d.plannedStart!==b.start || d.plannedFinish!==b.finish); });
+  const wp = state.workPackages.find(w=>w.id===wpId);
+  if(changedIds.length) askMoveLinked('"'+(wp?wp.name:"the package")+'"', changedIds, before);
+}
+function setupWpDrag(frame, range){
+  let ds = null;
+  function geo(startISO, finishISO){
+    const left = Math.round((toDate(startISO)-range.start)/DAY_MS)*dayWidth + 2;
+    const spanDays = Math.max(1, Math.round((toDate(finishISO)-toDate(startISO))/DAY_MS)+1);
+    return {left, width:Math.max(dayWidth-4, spanDays*dayWidth-4)};
+  }
+  function move(e){
+    if(!ds) return;
+    const dx = e.clientX - ds.x;
+    if(!ds.moved){
+      if(Math.abs(dx)<4) return;
+      ds.moved = true;
+      document.body.classList.add("gantt-dragging-move","wp-dragging");
+      ds.items.forEach(it=>{ if(it.el) it.el.classList.add("in-drag"); });
+      ds.tip = document.createElement("div"); ds.tip.className = "drag-tooltip"; document.body.appendChild(ds.tip);
+    }
+    const dd = Math.round(dx/dayWidth);
+    const cand = toISO(addDays(toDate(ds.base), dd));
+    const snapped = dd>=0 ? nextWorkingDay(cand) : prevWorkingDay(cand);
+    ds.offset = workingDayOffset(ds.base, snapped);
+    let minS = null, maxF = null;
+    ds.items.forEach(it=>{
+      const d = shiftActivityDates(it.a, ds.offset, it.dur);
+      if(!minS || d.start<minS) minS = d.start; if(!maxF || d.finish>maxF) maxF = d.finish;
+      if(it.el){ const g = geo(d.start, d.finish); it.el.style.left = g.left+"px"; it.el.style.width = g.width+"px"; }
+    });
+    const px = (Math.round((toDate(minS)-toDate(ds.roll.start))/DAY_MS))*dayWidth;
+    ds.sums.forEach(el=>{ el.style.transform = "translateX("+px+"px)"; });
+    ds.tip.textContent = ds.name+": "+fmtDateShort(minS)+" – "+fmtDateShort(maxF)+(ds.offset? " ("+(ds.offset>0?"+":"")+ds.offset+" working day"+(Math.abs(ds.offset)===1?"":"s")+")" : "");
+    ds.tip.style.left = (e.clientX+14)+"px"; ds.tip.style.top = (e.clientY+14)+"px";
+  }
+  function up(){
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    if(!ds) return;
+    const d = ds; ds = null;
+    document.body.classList.remove("gantt-dragging-move","wp-dragging");
+    if(d.tip) d.tip.remove();
+    if(!d.moved) return;
+    ganttDragJustHappened = true; setTimeout(()=>{ ganttDragJustHappened = false; }, 200);
+    if(d.offset) commitWpDrag(d.id, d.offset); else renderProgramme();
+  }
+  frame.querySelectorAll("[data-wp-drag]").forEach(el=>el.addEventListener("mousedown", e=>{
+    if(e.button!==0) return;
+    const id = el.dataset.wpDrag, roll = wpRollup(id), wp = state.workPackages.find(w=>w.id===id);
+    if(!roll || !wp) return;
+    e.preventDefault();
+    const ids = [id].concat(wpDescendantIds(id));
+    ds = { id, x:e.clientX, moved:false, offset:0, roll, name:wp.name, base:nextWorkingDay(roll.start),
+      items: collectActivitiesUnder(id).map(a=>({a, dur:activityDuration(a), el:frame.querySelector('.bar[data-bar-id="'+a.id+'"]')})),
+      sums: ids.flatMap(w=>[...frame.querySelectorAll('[data-wp-sum="'+w+'"],[data-wp-drag="'+w+'"]')]) };
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseup", up);
+  }));
+}
+
 function chevronSvg(){ return '<svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M2 3l3 4 3-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'; }
 function linkSvg(){ return '<svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M5 7l2-2M4.2 8.3L2.6 9.9a1.9 1.9 0 0 1-2.7-2.7l1.9-1.9a1.9 1.9 0 0 1 2.7 0M7.8 3.7L9.4 2.1a1.9 1.9 0 0 1 2.7 2.7L10.2 6.7a1.9 1.9 0 0 1-2.7 0" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>'; }
+function copySvg(){ return '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="3.8" y="3.8" width="6.7" height="6.7" rx="1.3" stroke="currentColor" stroke-width="1.3"/><path d="M8.2 2.2V2a1 1 0 0 0-1-1H2a1 1 0 0 0-1 1v5.2a1 1 0 0 0 1 1h.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>'; }
 function subWpSvg(){ return '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 1.5v7.5h3.5M2 5h3.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 6.5v4M7 8.5h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>'; }
 function plusSvg(){ return '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>'; }
 function editSvg(){ return '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M8.5 1.5l2 2L4 10l-2.6.6L2 8 8.5 1.5z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>'; }
